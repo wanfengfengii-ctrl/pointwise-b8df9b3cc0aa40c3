@@ -1,0 +1,18 @@
+{
+  "draft_id": "saturday-practice",
+  "round_id": "morning",
+  "rules": [
+    {"card_id": "A", "beat_types": ["shared", "for-A"]},
+    {"card_id": "B", "beat_types": ["shared"]},
+    {"card_id": "C", "beat_types": ["for-C"]}
+  ],
+  "beats": [
+    {"beat_id": "h1", "beat_type": "shared", "beat_number": 2},
+    {"beat_id": "h2", "beat_type": "for-A", "beat_number": 2},
+    {"beat_id": "h3", "beat_type": "for-C", "beat_number": 4}
+  ],
+  "shows": [
+    {"request_id": "first-A", "card_id": "A"},
+    {"request_id": "first-B", "card_id": "B"}
+  ]
+}

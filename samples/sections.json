@@ -1,0 +1,17 @@
+{
+  "draft_id": "section-practice",
+  "round_id": "r",
+  "rules": [
+    {"card_id": "A", "beat_types": ["shared", "accent"]},
+    {"card_id": "B", "beat_types": ["shared"]},
+    {"card_id": "C", "beat_types": ["accent"]}
+  ],
+  "beats": [
+    {"beat_id": "h1", "beat_type": "shared", "beat_number": 1},
+    {"beat_id": "h2", "beat_type": "accent", "beat_number": 2}
+  ],
+  "later_beats": [
+    {"beat_id": "h3", "beat_type": "shared", "beat_number": 3},
+    {"beat_id": "h4", "beat_type": "accent", "beat_number": 4}
+  ]
+}
