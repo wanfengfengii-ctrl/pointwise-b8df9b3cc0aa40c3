@@ -57,7 +57,7 @@ class ClosingStore:
                                (round_id,)).fetchone() is not None
 
 
-def close_round(binding, store, ledger, requests, site, request_id):
+def close_round(binding, store, ledger, requests, site, request_id, sections=None):
     round_id = binding.round_id
     previous = store.get_request(round_id, request_id)
     if previous is not None and previous['status'] == 'closed':
@@ -72,13 +72,29 @@ def close_round(binding, store, ledger, requests, site, request_id):
             pending = dict(identity, status='pending', code='awaiting_site_reconciliation')
             store.save_pending(pending)
             return pending
-        beats = active_beats(ledger, round_id)
-        rows = attribute_appearances(binding.edition.rules, beats, appearances)
-        if rows is None:
+
+        section_artifacts = sections.list_artifacts(round_id) if sections is not None else []
+        sealed_sequences = {sequence for artifact in section_artifacts
+                            for sequence in (row['sequence'] for row in artifact['rows'])}
+        sealed_beats = {beat for artifact in section_artifacts
+                        for beat in (row['beat_id'] for row in artifact['rows'])}
+        remaining_appearances = [row for row in appearances
+                                 if row['sequence'] not in sealed_sequences]
+        beats = [beat for beat in active_beats(ledger, round_id)
+                 if beat.beat_id not in sealed_beats]
+        remainder = attribute_appearances(binding.edition.rules, beats, remaining_appearances)
+        if remainder is None:
             conflict = dict(identity, status='conflict', code='infeasible_snapshot')
             store.save_conflict(conflict)
             return conflict
+        rows = []
+        for artifact in section_artifacts:
+            rows.extend({'card_id': row['card_id'], 'appearance_id': row['appearance_id'],
+                         'beat_id': row['beat_id']} for row in artifact['rows'])
+        rows.extend(remainder)
         result = dict(identity, status='closed', edition_id=binding.edition.edition_id,
                       artifact_id=f'closing-{round_id}', rows=rows)
+        if section_artifacts:
+            result['section_artifact_ids'] = [artifact['artifact_id'] for artifact in section_artifacts]
         store.seal(result)
         return result

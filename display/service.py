@@ -6,7 +6,8 @@ import sqlite3
 from display.attempts import AttemptStore
 from display.gate import lookup, resolve_attempt, show
 from display.journal import AppearanceJournal
-from display.renderer import render_round
+from display.marks import MarkStore
+from display.renderer import render_mark, render_round
 from lesson.rules import ContractError, require_id
 from rehearsal.transport import JSONHandler
 
@@ -30,6 +31,15 @@ class DisplayHandler(JSONHandler):
             raise ContractError('unknown_route', 'not_found')
         round_id = require_id(parts[1], 'round_id')
         with closing(_connect(self.server.database)) as db:
+            marks = MarkStore(db)
+            if parts[2:] == ('marks',):
+                return {'status': 'marks', 'round_id': round_id,
+                        'rows': [render_mark(mark) for mark in marks.list_round(round_id)]}
+            if len(parts) == 4 and parts[2] == 'marks':
+                mark = marks.get(round_id, require_id(parts[3], 'mark_id'))
+                if mark is None:
+                    raise ContractError('unknown_mark', 'not_found')
+                return render_mark(mark)
             if parts[2:] == ('appearances',):
                 return render_round(AppearanceJournal(db), round_id)
             attempts = AttemptStore(db)
@@ -43,6 +53,13 @@ class DisplayHandler(JSONHandler):
         raise ContractError('unknown_route', 'not_found')
 
     def _post(self, parts, body):
+        if len(parts) == 3 and parts[0] == 'rounds' and parts[2] == 'marks':
+            round_id = require_id(parts[1], 'round_id')
+            mark_id = require_id(body.get('mark_id'), 'mark_id')
+            with closing(_connect(self.server.database)) as db:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    return render_mark(MarkStore(db).record(round_id, mark_id))
         if (len(parts) not in (4, 5) or parts[0] != 'rounds' or parts[2] != 'attempts'
                 or (len(parts) == 5 and parts[4] != 'resolve')):
             raise ContractError('unknown_route', 'not_found')
@@ -62,6 +79,7 @@ def serve_display(database, port=0):
         db.execute('PRAGMA journal_mode = WAL')
         AttemptStore(db).initialize()
         AppearanceJournal(db).initialize()
+        MarkStore(db).initialize()
     server = ThreadingHTTPServer(('127.0.0.1', port), DisplayHandler)
     server.database = database
     return server

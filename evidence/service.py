@@ -5,7 +5,6 @@ import sqlite3
 from threading import Lock
 
 from closing.archive import ClosingStore, close_round
-from closing.readback import read_closing
 from evidence.beats import register_beat
 from evidence.corrections import withdraw_beat
 from evidence.eligibility import active_beats
@@ -20,6 +19,8 @@ from rehearsal.dispatch import dispatch_cue, refresh_cue, resolve_cue
 from rehearsal.preview import preview
 from rehearsal.requests import CueRequest, CueRequestStore
 from rehearsal.transport import JSONHandler, SiteClient
+from sections.seal import request_section
+from sections.store import SectionStore
 
 
 def _connect(path):
@@ -46,7 +47,7 @@ class _RoundCoordinator:
 
 
 class _RoundActions:
-    def __init__(self, db, binding, site):
+    def __init__(self, db, binding, site, sections):
         self.db = db
         self.binding = binding
         self.round_id = binding.round_id
@@ -54,6 +55,7 @@ class _RoundActions:
         self.ledger = EvidenceLedger(db)
         self.requests = CueRequestStore(db)
         self.archive = ClosingStore(db)
+        self.sections = sections
 
     def _request(self, request_id):
         return _found(self.requests.get_request(self.round_id, request_id), 'unknown_show_request')
@@ -81,8 +83,13 @@ class _RoundActions:
         for pending in self.requests.list_unresolved(self.round_id):
             if refresh_cue(self.requests, self.site, pending)['status'] == 'pending':
                 raise ContractError('show_in_progress', 'conflict')
-        beats = active_beats(self.ledger, self.round_id)
-        targets = [*self.requests.confirmed_cards(self.round_id), card_id]
+        occupied_beats = self.sections.occupied_beat_ids(self.round_id)
+        occupied_cards = self.sections.occupied_card_ids(self.round_id)
+        beats = [beat for beat in active_beats(self.ledger, self.round_id)
+                 if beat.beat_id not in occupied_beats]
+        confirmed = [card for card in self.requests.confirmed_cards(self.round_id)
+                     if card not in occupied_cards]
+        targets = [*confirmed, card_id]
         may_light = find_assignment(edition.rules, beats, targets) is not None
         authorization = {'rules': edition.rules_payload(), 'beats': [beat.as_payload() for beat in beats]}
         # Persist the authorization with its identity before making it reachable by the site.
@@ -96,7 +103,8 @@ class _RoundActions:
                 self.db.execute('BEGIN IMMEDIATE')
                 return register_beat(self.binding, self.ledger, body, self.archive.is_closed(self.round_id))
         if tail == ('preview',):
-            return preview(self.binding, self.ledger, self.requests, require_id(body.get('card_id'), 'card_id'))
+            return preview(self.binding, self.ledger, self.requests,
+                           require_id(body.get('card_id'), 'card_id'), self.sections)
         if tail == ('shows',):
             return self._show(body)
         if len(tail) == 3 and tail[0] == 'shows' and tail[2] == 'resolve':
@@ -105,11 +113,27 @@ class _RoundActions:
         if tail == ('corrections',):
             request_id = require_id(body.get('request_id'), 'request_id')
             beat_id = require_id(body.get('beat_id'), 'beat_id')
-            return withdraw_beat(self.binding, self.ledger, request_id, beat_id,
-                                 self.archive.is_closed(self.round_id), self._obligations)
+            return withdraw_beat(
+                self.binding, self.ledger, request_id, beat_id,
+                self.archive.is_closed(self.round_id), self._obligations,
+                self.sections.occupied_beat_ids(self.round_id),
+                self.sections.occupied_card_ids(self.round_id))
         if tail == ('closings',):
             return close_round(self.binding, self.archive, self.ledger, self.requests, self.site,
-                               require_id(body.get('request_id'), 'request_id'))
+                               require_id(body.get('request_id'), 'request_id'), self.sections)
+        if tail == ('sections',):
+            request_id = require_id(body.get('request_id'), 'request_id')
+            mark_id = require_id(body.get('mark_id'), 'mark_id')
+            previous = self.sections.get_request(self.round_id, request_id)
+            # A closed round still replays accepted section artifacts by their original number.
+            if previous is not None and previous['status'] == 'sealed':
+                if previous['mark_id'] != mark_id:
+                    raise ContractError('section_parameter_conflict', 'conflict')
+                return previous
+            if self.archive.is_closed(self.round_id):
+                raise ContractError('round_closed', 'conflict')
+            return request_section(self.binding, self.sections, self.ledger, self.requests, self.site,
+                                   request_id, mark_id)
         raise ContractError('unknown_route', 'not_found')
 
     def get(self, tail):
@@ -150,12 +174,17 @@ class TeacherHandler(JSONHandler):
                 if resource == 'editions':
                     return load_edition(registry, identity).as_payload()
                 if resource == 'artifacts':
-                    return read_closing(ClosingStore(db), identity)
+                    sections = SectionStore(db)
+                    artifact = sections.get_artifact(identity)
+                    if artifact is None:
+                        artifact = _found(ClosingStore(db).get_artifact(identity), 'unknown_artifact')
+                    return artifact
             if len(parts) >= 2 and parts[0] == 'rounds':
                 round_id = require_id(parts[1], 'round_id')
                 with self.server.coordinator.lock_for(round_id):
                     binding = load_round(registry, round_id)
-                    return _RoundActions(db, binding, self.server.site).get(parts[2:])
+                    return _RoundActions(db, binding, self.server.site,
+                                         SectionStore(db)).get(parts[2:])
         raise ContractError('unknown_route', 'not_found')
 
     def _post(self, parts, body):
@@ -181,7 +210,8 @@ class TeacherHandler(JSONHandler):
                 round_id = require_id(parts[1], 'round_id')
                 with self.server.coordinator.lock_for(round_id):
                     binding = load_round(registry, round_id)
-                    return _RoundActions(db, binding, self.server.site).post(parts[2:], body)
+                    return _RoundActions(db, binding, self.server.site,
+                                         SectionStore(db)).post(parts[2:], body)
         raise ContractError('unknown_route', 'not_found')
 
 
@@ -193,6 +223,7 @@ def serve_teacher(database, site_url, port=0):
         EvidenceLedger(db).initialize()
         CueRequestStore(db).initialize()
         ClosingStore(db).initialize()
+        SectionStore(db).initialize()
     server = ThreadingHTTPServer(('127.0.0.1', port), TeacherHandler)
     server.database = database
     server.site = site

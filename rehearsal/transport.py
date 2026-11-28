@@ -104,3 +104,8 @@ class SiteClient:
         if response is None or response[1].get('status') != 'appearances':
             return None
         return response[1]['rows']
+
+    def read_mark(self, round_id, mark_id):
+        return request_json(
+            self.base_url, 'GET',
+            f'/rounds/{segment(round_id)}/marks/{segment(mark_id)}')

@@ -8,3 +8,8 @@ def render_appearance(appearance, request_id=None):
 def render_round(journal, round_id):
     return {'status': 'appearances', 'round_id': round_id,
             'rows': [render_appearance(row) for row in journal.list_by_sequence(round_id)]}
+
+
+def render_mark(mark):
+    return {'status': 'marked', 'round_id': mark.round_id, 'mark_id': mark.mark_id, 'cut': mark.cut,
+            'ordinal': mark.ordinal}
